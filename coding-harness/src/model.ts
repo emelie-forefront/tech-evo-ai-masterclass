@@ -11,8 +11,6 @@ export type AssistantMessage = ChatCompletionAssistantMessageParam & { reasoning
 
 export const MODEL = "deepseek/deepseek-v4-flash";
 
-// OpenRouter extension, not in the SDK types. Some providers put the whole answer in `reasoning`
-// and leave `content` empty, so reasoning is turned off.
 export const NO_REASONING = { reasoning: { enabled: false } };
 
 export const client = new OpenAI({
@@ -20,7 +18,6 @@ export const client = new OpenAI({
   apiKey: process.env["OPENROUTER_API_KEY"] ?? "",
 });
 
-// Streams the reply: text is printed as it arrives, tool call arguments are collected until the stream ends.
 export async function sendMessages(
   conversation: Message[],
   tools: ChatCompletionFunctionTool[],
@@ -43,7 +40,6 @@ export async function sendMessages(
     if (!delta) continue;
     if (delta.reasoning) reasoning += delta.reasoning;
     if (delta.content) {
-      // Skip the blank lines some models send before the text.
       const text = content.trim() ? delta.content : delta.content.trimStart();
       process.stdout.write(text);
       content += delta.content;
@@ -57,10 +53,8 @@ export async function sendMessages(
   }
   if (content.trim()) process.stdout.write("\n");
 
-  // The SDK ends the stream quietly on abort. Keep the partial text, drop the half-received tool calls.
   if (signal.aborted) return { role: "assistant", content: content || null };
 
-  // Without tool calls an assistant message needs content, so an empty reply is stored as "".
   const message: AssistantMessage = { role: "assistant", content: content || (toolCalls.length > 0 ? null : "") };
   if (reasoning) message.reasoning = reasoning;
   if (toolCalls.length > 0) message.tool_calls = toolCalls;

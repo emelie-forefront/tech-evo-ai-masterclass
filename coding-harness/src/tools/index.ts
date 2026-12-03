@@ -4,7 +4,6 @@ import { edit, read, write } from "./files.ts";
 import type { Tool } from "./tool.ts";
 import { fetch_content, web_search } from "./web.ts";
 
-// The key of each entry is the tool name that the model sees.
 const tools: Record<string, Tool> = { read, write, edit, bash, fetch_content, web_search };
 
 export const toolDefinitions: ChatCompletionFunctionTool[] = Object.entries(tools).map(([name, tool]) => ({
@@ -12,7 +11,6 @@ export const toolDefinitions: ChatCompletionFunctionTool[] = Object.entries(tool
   function: { name, description: tool.description, parameters: tool.parameters },
 }));
 
-// Every failure becomes text for the model, so it can correct itself instead of the harness crashing.
 export async function runTool(name: string, args: string, signal: AbortSignal): Promise<string> {
   const tool = tools[name];
   if (!tool) return `error: unknown tool "${name}". Available tools: ${Object.keys(tools).join(", ")}`;

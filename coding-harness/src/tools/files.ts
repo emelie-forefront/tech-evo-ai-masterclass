@@ -40,7 +40,6 @@ export const edit: Tool = {
     if (count === 0) return `error: oldText was not found in ${path}. Read the file again and copy the exact text.`;
     if (count > 1) return `error: oldText appears ${count} times in ${path}. It must appear exactly once; add more surrounding text to make it unique.`;
     const index = content.indexOf(oldText);
-    // Slicing instead of String.replace keeps `$&`, `$$` and similar in newText literal.
     await writeFile(path, content.slice(0, index) + newText + content.slice(index + oldText.length), "utf8");
     return `edit: updated ${path}`;
   },

@@ -3,8 +3,6 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { arch, release, type } from "node:os";
 import { join, relative } from "node:path";
 
-// Everything the model knows about this machine and project comes from here.
-// `resumedFrom` is the session log of a resumed session.
 export function buildSystemPrompt(resumedFrom: string | null): string {
   return `You are a coding assistant operating inside a coding agent harness. Help users inspect files, run commands, and modify code. Use the tools you are given when you need to look at or change something.
 
@@ -32,7 +30,6 @@ function environmentFacts(): string {
   ].join("\n");
 }
 
-// AGENTS.md goes into the system prompt, so it applies to every turn and survives a resumed session.
 function projectInstructions(): string {
   const path = join(process.cwd(), "AGENTS.md");
   if (!existsSync(path)) return "";
@@ -43,7 +40,6 @@ ${readFileSync(path, "utf8").trim()}
 `;
 }
 
-// Skills load in steps: only name and description go in the context. The model reads SKILL.md when a task matches.
 function skillsSection(): string {
   const skills = findSkillFiles(join(process.cwd(), ".agents", "skills")).flatMap((path) => {
     const frontmatter = readFileSync(path, "utf8").match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";

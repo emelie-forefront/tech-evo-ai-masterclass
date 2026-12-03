@@ -1,7 +1,6 @@
 import { exec } from "node:child_process";
 import { schema, type Tool } from "./tool.ts";
 
-// Runs in cmd.exe on Windows and /bin/sh elsewhere. Not covered by the write guardrail.
 export const bash: Tool = {
   description: "Run a shell command and return its output.",
   parameters: schema({

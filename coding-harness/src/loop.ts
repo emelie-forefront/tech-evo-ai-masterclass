@@ -13,10 +13,8 @@ ui.info(`session log: ${path}`);
 if (resumed) ui.info(`resumed ${history.length} messages`);
 
 session.add({ role: "system", content: buildSystemPrompt(resumed ? path : null) });
-// Already in the log, so they go into the conversation without being written again.
 session.messages.push(...history);
 
-// One turn: send the conversation, run the tools that the model asks for, repeat until it answers.
 async function runLoop(prompt: string, signal: AbortSignal): Promise<void> {
   session.add({ role: "user", content: prompt });
   while (true) {
@@ -28,7 +26,6 @@ async function runLoop(prompt: string, signal: AbortSignal): Promise<void> {
     if (toolCalls.length === 0) break;
 
     for (const call of toolCalls) {
-      // Every tool call needs a result, even after a stop, or the next request is rejected.
       if (signal.aborted) {
         session.add({ role: "tool", tool_call_id: call.id, content: "error: the user stopped the turn before this tool ran" });
         continue;
@@ -46,7 +43,6 @@ const input = createInterface({ input: process.stdin, output: process.stdout, te
 input.setPrompt(ui.prompt);
 let turn: AbortController | null = null;
 
-// Ctrl+C stops the running turn. At an empty prompt it exits, like /exit and Ctrl+D.
 function interrupt(): void {
   if (turn) {
     turn.abort();

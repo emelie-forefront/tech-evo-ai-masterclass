@@ -1,6 +1,5 @@
 import { styleText } from "node:util";
 
-// styleText only adds colors when stdout is a terminal, so piped output and logs stay plain.
 export const ui = {
   prompt: styleText(["bold", "green"], "> "),
   info: (text: string) => console.log(styleText("dim", text)),
@@ -9,7 +8,6 @@ export const ui = {
   toolResult: (text: string) => console.log(text.split("\n").map((line) => styleText("gray", `  │ ${line}`)).join("\n")),
 };
 
-// Short version of a tool result for the terminal. The session log keeps the full text.
 export function preview(text: string, maxLines = 10, maxChars = 800): string {
   const lines = text.split("\n");
   let shown = lines.slice(0, maxLines).join("\n");

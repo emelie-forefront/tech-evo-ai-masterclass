@@ -3,7 +3,6 @@ import { join, resolve } from "node:path";
 import type { ChatCompletionAssistantMessageParam } from "openai/resources/chat/completions";
 import type { Message } from "./model.ts";
 
-// One session is one JSONL file in .sessions/, one { time, message } object per line.
 export class Session {
   readonly path: string;
   readonly messages: Message[] = [];
@@ -12,15 +11,12 @@ export class Session {
     this.path = path;
   }
 
-  // Append-only: each message is on disk before the next request, so a crash keeps the log.
   add(message: Message): void {
     this.messages.push(message);
     appendFileSync(this.path, JSON.stringify({ time: new Date().toISOString(), message }) + "\n", "utf8");
   }
 }
 
-// `--resume <file>` continues a session log; `--resume` alone picks the newest log in `dir`.
-// Returns the path of a new log when there is no --resume.
 export function sessionPath(args: string[], dir: string): { path: string; resumed: boolean } {
   mkdirSync(dir, { recursive: true });
   const index = args.indexOf("--resume");
@@ -32,14 +28,12 @@ export function sessionPath(args: string[], dir: string): { path: string; resume
   return { path: join(dir, logs.at(-1)!), resumed: true };
 }
 
-// The old system prompt is dropped: the caller builds a fresh one with today's date and the current AGENTS.md.
 export function loadMessages(path: string): Message[] {
   const messages = readFileSync(path, "utf8")
     .split("\n")
     .filter((line) => line.trim())
     .map((line) => (JSON.parse(line) as { message: Message }).message)
     .filter((message) => message.role !== "system");
-  // A session that stopped mid-turn can end with tool calls that have no results. The API rejects that.
   const lastCallIndex = messages.findLastIndex((m) => m.role === "assistant" && (m.tool_calls?.length ?? 0) > 0);
   if (lastCallIndex !== -1) {
     const calls = (messages[lastCallIndex] as ChatCompletionAssistantMessageParam).tool_calls!;

@@ -33,8 +33,6 @@ interface UrlCitation {
   url_citation: { url: string; title?: string; content?: string };
 }
 
-// OpenRouter runs the search (Exa) with the same API key. The harness asks for a short completion with the
-// web plugin and keeps only the search results from the annotations, not the answer of that model.
 async function webSearch(query: string, maxResults: number, signal: AbortSignal): Promise<string> {
   const completion = await client.chat.completions.create({
     model: MODEL,
