@@ -1,8 +1,8 @@
 import { exec, execSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { arch, release, type } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import OpenAI from "openai";
 import type {
   ChatCompletionAssistantMessageParam,
@@ -70,6 +70,24 @@ function schema(properties: Record<string, { type: string; description: string }
   return { type: "object", properties, required, additionalProperties: false };
 }
 
+// Hard rule in the harness, not in the prompt: the model cannot talk its way past it.
+// Resolves `..` and symlinks of existing parent folders before it compares paths.
+function outsideWorkdir(path: string): string | null {
+  const workdir = realpathSync(process.cwd());
+  let existing = resolve(path);
+  const rest: string[] = [];
+  while (!existsSync(existing)) {
+    rest.unshift(basename(existing));
+    const parent = dirname(existing);
+    if (parent === existing) break;
+    existing = parent;
+  }
+  const target = join(realpathSync(existing), ...rest);
+  const rel = relative(workdir, target);
+  if (rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))) return null;
+  return `refused: ${target} is outside the working directory ${workdir}. This harness only changes files inside the working directory.`;
+}
+
 const tools: Record<string, Tool> = {
   read: {
     description: "Read a file's contents.",
@@ -83,6 +101,8 @@ const tools: Record<string, Tool> = {
       content: { type: "string", description: "The full new content of the file." },
     }, ["path", "content"]),
     run: async ({ path, content }) => {
+      const refusal = outsideWorkdir(path);
+      if (refusal) return refusal;
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, content, "utf8");
       return `write: wrote ${content.length} bytes to ${path}`;
@@ -96,6 +116,8 @@ const tools: Record<string, Tool> = {
       newText: { type: "string", description: "The replacement text." },
     }, ["path", "oldText", "newText"]),
     run: async ({ path, oldText, newText }) => {
+      const refusal = outsideWorkdir(path);
+      if (refusal) return refusal;
       const content = await readFile(path, "utf8");
       await writeFile(path, content.replace(oldText, newText), "utf8");
       return `edit: updated ${path}`;
