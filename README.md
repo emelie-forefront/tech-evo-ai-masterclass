@@ -42,6 +42,7 @@ You can also use a key from another provider, for example OpenAI. In that case, 
 - The [coding harness](coding-harness/README.md) page describes the starter and how to run it.
 - The [breakout session](docs/breakout-sessions.md) page has the topics and the plan for the group work.
 - The [lab assignment](docs/lab-assignments.md) page tells you how to turn the starter into a harness that you can work with.
+- The [Lab 1 results](docs/lab1-results.md) page describes the finished harness, the tests, and what was learned.
 
 ### Read more
 
