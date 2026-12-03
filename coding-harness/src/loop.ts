@@ -140,7 +140,48 @@ const tools: Record<string, Tool> = {
       });
     }),
   },
+  fetch_content: {
+    description: "Download a web page and return it as plain text, cut to maxLength characters.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "An http or https URL." },
+        maxLength: { type: "number", description: "Maximum number of characters to return. Default 20000." },
+      },
+      required: ["url"],
+      additionalProperties: false,
+    },
+    run: async ({ url, maxLength = 20000 }) => {
+      if (!/^https?:\/\//i.test(url)) return `error: only http and https URLs are supported: ${url}`;
+      const response = await fetch(url, { signal: AbortSignal.timeout(20000), headers: { "User-Agent": "coding-harness/0.1" } });
+      if (!response.ok) return `error: ${url} returned HTTP ${response.status} ${response.statusText}`;
+      const body = await response.text();
+      const isHtml = (response.headers.get("content-type") ?? "").includes("html") || /^\s*<(!doctype|html)/i.test(body);
+      const text = isHtml ? htmlToText(body) : body;
+      const cut = text.length > maxLength ? `${text.slice(0, maxLength)}\n… (cut at ${maxLength} of ${text.length} characters)` : text;
+      return `URL: ${response.url}\n\n${cut}`;
+    },
+  },
 };
+
+function htmlToText(html: string): string {
+  const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " " };
+  return html
+    .replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(br|\/p|\/div|\/li|\/tr|\/h[1-6]|\/section|\/article|\/header|\/footer)\b[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (match, code: string) => {
+      if (code[0] === "#") {
+        const point = code[1]?.toLowerCase() === "x" ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+        return Number.isFinite(point) ? String.fromCodePoint(point) : match;
+      }
+      return entities[code.toLowerCase()] ?? match;
+    })
+    .replace(/[ \t\r\f\v]+/g, " ")
+    .replace(/\n\s*\n\s*/g, "\n\n")
+    .trim();
+}
 
 const toolDefinitions: ChatCompletionFunctionTool[] = Object.entries(tools).map(([name, tool]) => ({
   type: "function",
