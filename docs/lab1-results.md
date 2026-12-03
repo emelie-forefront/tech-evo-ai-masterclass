@@ -1,6 +1,6 @@
 # Lab 1 results: the extended harness
 
-This page records what was built for the [lab assignment](lab-assignments.md), how each part was tested, and what was learned. The harness is [`coding-harness/src/loop.ts`](../coding-harness/src/loop.ts). It grew from 98 to about 450 lines, one commit for each step.
+This page records what was built for the [lab assignment](lab-assignments.md), how each part was tested, and what was learned. The harness is [`coding-harness/src/loop.ts`](../coding-harness/src/loop.ts). It grew from 98 to about 460 lines, one commit for each step.
 
 ## Run the harness
 
@@ -90,4 +90,5 @@ API errors, such as a wrong key, are also caught. The harness prints them and sh
 - **Native tool calling changed how the model works.** It sometimes checked whether the file existed with `bash` (`if exist …`) before it read it, so Test 2 did not always produce a `read` error. Three later runs did.
 - **The OpenAI SDK ends a stream quietly when it is aborted.** It does not throw, so the harness must check `signal.aborted` itself. Otherwise a stopped turn looks like a normal, short answer.
 - **The session log paid off early.** Each later feature was debugged by reading `.sessions/*.jsonl`, not by adding print statements.
+- **A review by a second agent found bugs that the tests missed.** The `edit` tool from the starter used `String.replace`. A missing `oldText` still reported success, a repeated `oldText` changed only the first match, and `$&` in `newText` was expanded. An empty reply was also stored as `content: null`, and a dangling symlink could get past the guardrail. All of these are fixed now.
 - **Windows details matter.** `cmd.exe` runs the `bash` tool, Ctrl+Z is ignored by readline, and Windows PowerShell 5.1 writes `2>` redirects as UTF-16.
