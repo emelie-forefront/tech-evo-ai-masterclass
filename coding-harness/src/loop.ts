@@ -268,6 +268,37 @@ ${readFileSync(path, "utf8").trim()}
 `;
 }
 
+// Skills load in steps: only name and description go in the context. The model reads SKILL.md when a task matches.
+function findSkillFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return findSkillFiles(path);
+    return entry.name === "SKILL.md" ? [path] : [];
+  });
+}
+
+function skillsSection(): string {
+  const skills = findSkillFiles(join(process.cwd(), ".agents", "skills")).flatMap((path) => {
+    const frontmatter = readFileSync(path, "utf8").match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+    const field = (key: string) => frontmatter.match(new RegExp(`^${key}:\\s*(.+)$`, "m"))?.[1]?.trim().replace(/^(["'])(.*)\1$/, "$2");
+    const name = field("name");
+    const description = field("description");
+    if (!name || !description) {
+      console.warn(`skipping ${path}: SKILL.md needs a name and a description in its frontmatter`);
+      return [];
+    }
+    return [`- ${name}: ${description}\n  file: ${relative(process.cwd(), path).replace(/\\/g, "/")}`];
+  });
+  if (skills.length === 0) return "";
+  return `
+<skills>
+A skill holds the instructions for one type of task. When a task matches the description of a skill, first read its file with the read tool, then follow it. Do not read skill files for tasks that do not match.
+${skills.join("\n")}
+</skills>
+`;
+}
+
 const systemPrompt = `You are a coding assistant operating inside a coding agent harness. Help users inspect files, run commands, and modify code. Use the tools you are given when you need to look at or change something.
 
 <cwd>
@@ -277,7 +308,7 @@ ${process.cwd().replace(/\\/g, "/")}
 <environment>
 ${environmentFacts()}
 </environment>
-${projectInstructions()}`;
+${projectInstructions()}${skillsSection()}`;
 
 const sessionDir = join(process.cwd(), ".sessions");
 mkdirSync(sessionDir, { recursive: true });
