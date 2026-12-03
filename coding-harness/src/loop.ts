@@ -3,32 +3,28 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { arch, release, type } from "node:os";
 import { dirname, join } from "node:path";
+import OpenAI from "openai";
 
 interface Message {
   role: "system" | "user" | "assistant";
   content: string;
 }
 
+const client = new OpenAI({
+  baseURL: "https://openrouter.ai/api/v1",
+  apiKey: process.env["OPENROUTER_API_KEY"] ?? "",
+});
+
 async function sendMessages(conversation: Message[]) {
-  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${process.env["OPENROUTER_API_KEY"]!}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: "deepseek/deepseek-v4-flash",
-      max_tokens: 4000,
-      // Some providers put the whole answer in `reasoning` and leave `content` empty.
-      reasoning: { enabled: false },
-      messages: conversation,
-    }),
+  const completion = await client.chat.completions.create({
+    model: "deepseek/deepseek-v4-flash",
+    max_tokens: 4000,
+    // OpenRouter extension, not in the SDK types. Some providers put the whole answer in
+    // `reasoning` and leave `content` empty.
+    ...{ reasoning: { enabled: false } },
+    messages: conversation,
   });
-  const data = await response.json()
-  if (!response.ok || !data.choices) {
-    throw new Error(`OpenRouter request failed (${response.status}): ${data.error?.message ?? JSON.stringify(data)}`);
-  }
-  return data.choices[0].message.content ?? "";
+  return completion.choices[0]?.message.content ?? "";
 }
 
 const tools: Record<string, (input: any) => Promise<string>> = {
