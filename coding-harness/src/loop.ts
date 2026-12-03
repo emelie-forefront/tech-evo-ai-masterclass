@@ -3,6 +3,8 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realp
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { arch, release, type } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { createInterface } from "node:readline";
+import { styleText } from "node:util";
 import OpenAI from "openai";
 import type {
   ChatCompletionAssistantMessageParam,
@@ -19,8 +21,17 @@ const client = new OpenAI({
   apiKey: process.env["OPENROUTER_API_KEY"] ?? "",
 });
 
+// styleText only adds colors when stdout is a terminal, so piped output and logs stay plain.
+const ui = {
+  prompt: styleText(["bold", "green"], "> "),
+  info: (text: string) => console.log(styleText("dim", text)),
+  error: (text: string) => console.log(styleText("red", text)),
+  toolCall: (name: string, args: string) => console.log(styleText("yellow", `● ${name}`) + styleText("dim", ` ${args}`)),
+  toolResult: (text: string) => console.log(text.split("\n").map((line) => styleText("gray", `  │ ${line}`)).join("\n")),
+};
+
 // Streams the reply: text is printed as it arrives, tool call arguments are collected until the stream ends.
-async function sendMessages(conversation: Message[]): Promise<AssistantMessage> {
+async function sendMessages(conversation: Message[], signal: AbortSignal): Promise<AssistantMessage> {
   const stream = await client.chat.completions.create({
     model: "deepseek/deepseek-v4-flash",
     max_tokens: 4000,
@@ -30,7 +41,7 @@ async function sendMessages(conversation: Message[]): Promise<AssistantMessage> 
     messages: conversation,
     tools: toolDefinitions,
     stream: true,
-  });
+  }, { signal });
 
   let content = "";
   let reasoning = "";
@@ -54,6 +65,9 @@ async function sendMessages(conversation: Message[]): Promise<AssistantMessage> 
   }
   if (content.trim()) process.stdout.write("\n");
 
+  // The SDK ends the stream quietly on abort. Keep the partial text, drop the half-received tool calls.
+  if (signal.aborted) return { role: "assistant", content: content || null };
+
   const message: AssistantMessage = { role: "assistant", content: content || null };
   if (reasoning) message.reasoning = reasoning;
   if (toolCalls.length > 0) message.tool_calls = toolCalls;
@@ -63,7 +77,7 @@ async function sendMessages(conversation: Message[]): Promise<AssistantMessage> 
 interface Tool {
   description: string;
   parameters: Record<string, unknown>;
-  run: (input: any) => Promise<string>;
+  run: (input: any, signal: AbortSignal) => Promise<string>;
 }
 
 function schema(properties: Record<string, { type: string; description: string }>, required: string[]) {
@@ -134,9 +148,10 @@ const tools: Record<string, Tool> = {
       required: ["command"],
       additionalProperties: false,
     },
-    run: ({ command, timeout }) => new Promise((resolve) => {
-      exec(command, { timeout }, (_error, stdout, stderr) => {
-        resolve(`${stdout}${stderr}`.trim() || "(no output)");
+    run: ({ command, timeout }, signal) => new Promise((resolve) => {
+      exec(command, { timeout, signal }, (_error, stdout, stderr) => {
+        const output = `${stdout}${stderr}`.trim() || "(no output)";
+        resolve(signal.aborted ? `${output}\n(the user stopped this command)` : output);
       });
     }),
   },
@@ -151,9 +166,9 @@ const tools: Record<string, Tool> = {
       required: ["url"],
       additionalProperties: false,
     },
-    run: async ({ url, maxLength = 20000 }) => {
+    run: async ({ url, maxLength = 20000 }, signal) => {
       if (!/^https?:\/\//i.test(url)) return `error: only http and https URLs are supported: ${url}`;
-      const response = await fetch(url, { signal: AbortSignal.timeout(20000), headers: { "User-Agent": "coding-harness/0.1" } });
+      const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]), headers: { "User-Agent": "coding-harness/0.1" } });
       if (!response.ok) return `error: ${url} returned HTTP ${response.status} ${response.statusText}`;
       const body = await response.text();
       const isHtml = (response.headers.get("content-type") ?? "").includes("html") || /^\s*<(!doctype|html)/i.test(body);
@@ -173,7 +188,7 @@ const tools: Record<string, Tool> = {
       required: ["query"],
       additionalProperties: false,
     },
-    run: async ({ query, maxResults = 5 }) => webSearch(query, Math.min(Math.max(1, maxResults), 10)),
+    run: async ({ query, maxResults = 5 }, signal) => webSearch(query, Math.min(Math.max(1, maxResults), 10), signal),
   },
 };
 
@@ -184,13 +199,13 @@ interface UrlCitation {
 
 // OpenRouter runs the search (Exa) with the same API key. The harness asks for a short completion with the
 // web plugin and keeps only the search results from the annotations, not the answer of that model.
-async function webSearch(query: string, maxResults: number): Promise<string> {
+async function webSearch(query: string, maxResults: number, signal: AbortSignal): Promise<string> {
   const completion = await client.chat.completions.create({
     model: "deepseek/deepseek-v4-flash",
     max_tokens: 50,
     ...{ reasoning: { enabled: false }, plugins: [{ id: "web", engine: "exa", max_results: maxResults }] },
     messages: [{ role: "user", content: query }],
-  });
+  }, { signal });
   const annotations = ((completion.choices[0]?.message as { annotations?: UrlCitation[] } | undefined)?.annotations ?? [])
     .filter((annotation) => annotation.type === "url_citation");
   if (annotations.length === 0) return `no results for "${query}"`;
@@ -227,7 +242,7 @@ const toolDefinitions: ChatCompletionFunctionTool[] = Object.entries(tools).map(
 }));
 
 // Every failure becomes text for the model, so it can correct itself instead of the harness crashing.
-async function runTool(name: string, args: string): Promise<string> {
+async function runTool(name: string, args: string, signal: AbortSignal): Promise<string> {
   const tool = tools[name];
   if (!tool) return `error: unknown tool "${name}". Available tools: ${Object.keys(tools).join(", ")}`;
   let input: unknown;
@@ -237,7 +252,7 @@ async function runTool(name: string, args: string): Promise<string> {
     return `error: arguments for ${name} are not valid JSON (${(error as Error).message}).`;
   }
   try {
-    return await tool.run(input);
+    return await tool.run(input, signal);
   } catch (error) {
     return `error: ${name} failed: ${(error as Error).message}`;
   }
@@ -345,8 +360,8 @@ function loadSession(path: string): Message[] {
 const resumeFrom = resumePath();
 const sessionLog = resumeFrom ?? join(sessionDir, `${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`);
 const history = resumeFrom ? loadSession(resumeFrom) : [];
-console.log(`session log: ${sessionLog}`);
-if (resumeFrom) console.log(`resumed ${history.length} messages`);
+ui.info(`session log: ${sessionLog}`);
+if (resumeFrom) ui.info(`resumed ${history.length} messages`);
 
 const resumeNote = resumeFrom ? `
 <resumed_session>
@@ -373,35 +388,68 @@ function preview(text: string, maxLines = 10, maxChars = 800): string {
   return hidden > 0 ? `${shown}\n… (${hidden} more characters in the session log)` : shown;
 }
 
-async function runLoop(prompt: string): Promise<void> {
+async function runLoop(prompt: string, signal: AbortSignal): Promise<void> {
   addMessage({ role: "user", content: prompt });
   while (true) {
-    const reply = await sendMessages(conversation);
-    addMessage(reply);
+    const reply = await sendMessages(conversation, signal);
+    if (!signal.aborted || reply.content) addMessage(reply);
+    signal.throwIfAborted();
 
     const toolCalls = reply.tool_calls?.filter((call) => call.type === "function") ?? [];
     if (toolCalls.length === 0) break;
 
     for (const call of toolCalls) {
-      console.log(`tool: ${call.function.name}(${call.function.arguments})`);
-      const output = await runTool(call.function.name, call.function.arguments);
-      console.log(preview(output));
+      // Every tool call needs a result, even after a stop, or the next request is rejected.
+      if (signal.aborted) {
+        addMessage({ role: "tool", tool_call_id: call.id, content: "error: the user stopped the turn before this tool ran" });
+        continue;
+      }
+      ui.toolCall(call.function.name, call.function.arguments);
+      const output = await runTool(call.function.name, call.function.arguments, signal);
+      ui.toolResult(preview(output));
       addMessage({ role: "tool", tool_call_id: call.id, content: output });
     }
+    signal.throwIfAborted();
   }
 }
 
-process.stdin.setEncoding("utf8");
-process.stdout.write("> ");
-for await (const chunk of process.stdin as AsyncIterable<string>) {
-  const prompt = chunk.trim();
+const input = createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY });
+input.setPrompt(ui.prompt);
+let turn: AbortController | null = null;
+
+// Ctrl+C stops the running turn. At an empty prompt it exits, like /exit and Ctrl+D.
+function interrupt(): void {
+  if (turn) {
+    turn.abort();
+    return;
+  }
+  input.close();
+}
+input.on("SIGINT", interrupt);
+process.on("SIGINT", interrupt);
+
+if (process.stdin.isTTY) ui.info("Ctrl+C stops a turn. /exit, Ctrl+D or Ctrl+C at an empty prompt exits.");
+input.prompt();
+for await (const line of input) {
+  const prompt = line.trim();
+  if (prompt === "/exit") break;
   if (prompt) {
+    turn = new AbortController();
     try {
-      await runLoop(prompt);
+      await runLoop(prompt, turn.signal);
     } catch (error) {
-      console.error(`error: ${(error as Error).message}`);
+      if (turn.signal.aborted) {
+        process.stdout.write("\n");
+        ui.error("turn stopped");
+        addMessage({ role: "user", content: "[The user stopped the previous turn. Do not continue it unless the user asks.]" });
+      } else {
+        ui.error(`error: ${(error as Error).message}`);
+      }
+    } finally {
+      turn = null;
     }
   }
-  process.stdout.write("> ");
+  input.prompt();
 }
+input.close();
 console.error(JSON.stringify(conversation));
