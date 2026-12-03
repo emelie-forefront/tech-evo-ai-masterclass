@@ -50,7 +50,7 @@ function extractToolCall(text: string): (() => Promise<string>) | null {
     if (!match) continue;
     const tool = tools[match[1]!]!;
     const input = JSON.parse(match[2]!);
-    return async () => `tool_result(${JSON.stringify(await tool(input))})`;
+    return async () => tool(input);
   }
   return null;
 }
@@ -87,6 +87,14 @@ function addMessage(message: Message): void {
 
 addMessage({ role: "system", content: systemPrompt });
 
+function preview(text: string, maxLines = 10, maxChars = 800): string {
+  const lines = text.split("\n");
+  let shown = lines.slice(0, maxLines).join("\n");
+  if (shown.length > maxChars) shown = shown.slice(0, maxChars);
+  const hidden = text.length - shown.length;
+  return hidden > 0 ? `${shown}\n… (${hidden} more characters in the session log)` : shown;
+}
+
 async function runLoop(prompt: string): Promise<void> {
   addMessage({ role: "user", content: prompt });
   while (true) {
@@ -98,7 +106,8 @@ async function runLoop(prompt: string): Promise<void> {
     if (toolCall === null) break;
 
     const output = await toolCall();
-    addMessage({ role: "user", content: output });
+    console.log(preview(output));
+    addMessage({ role: "user", content: `tool_result(${JSON.stringify(output)})` });
   }
 }
 
