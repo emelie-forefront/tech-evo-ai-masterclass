@@ -4,76 +4,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { arch, release, type } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
-import { styleText } from "node:util";
-import OpenAI from "openai";
-import type {
-  ChatCompletionAssistantMessageParam,
-  ChatCompletionFunctionTool,
-  ChatCompletionMessageFunctionToolCall,
-  ChatCompletionMessageParam,
-} from "openai/resources/chat/completions";
-
-type Message = ChatCompletionMessageParam;
-type AssistantMessage = ChatCompletionAssistantMessageParam & { reasoning?: string };
-
-const client = new OpenAI({
-  baseURL: "https://openrouter.ai/api/v1",
-  apiKey: process.env["OPENROUTER_API_KEY"] ?? "",
-});
-
-// styleText only adds colors when stdout is a terminal, so piped output and logs stay plain.
-const ui = {
-  prompt: styleText(["bold", "green"], "> "),
-  info: (text: string) => console.log(styleText("dim", text)),
-  error: (text: string) => console.log(styleText("red", text)),
-  toolCall: (name: string, args: string) => console.log(styleText("yellow", `● ${name}`) + styleText("dim", ` ${args}`)),
-  toolResult: (text: string) => console.log(text.split("\n").map((line) => styleText("gray", `  │ ${line}`)).join("\n")),
-};
-
-// Streams the reply: text is printed as it arrives, tool call arguments are collected until the stream ends.
-async function sendMessages(conversation: Message[], signal: AbortSignal): Promise<AssistantMessage> {
-  const stream = await client.chat.completions.create({
-    model: "deepseek/deepseek-v4-flash",
-    max_tokens: 4000,
-    // OpenRouter extension, not in the SDK types. Some providers put the whole answer in
-    // `reasoning` and leave `content` empty.
-    ...{ reasoning: { enabled: false } },
-    messages: conversation,
-    tools: toolDefinitions,
-    stream: true,
-  }, { signal });
-
-  let content = "";
-  let reasoning = "";
-  const toolCalls: ChatCompletionMessageFunctionToolCall[] = [];
-  for await (const chunk of stream) {
-    const delta = chunk.choices[0]?.delta as (typeof chunk.choices)[number]["delta"] & { reasoning?: string } | undefined;
-    if (!delta) continue;
-    if (delta.reasoning) reasoning += delta.reasoning;
-    if (delta.content) {
-      // Skip the blank lines some models send before the text.
-      const text = content.trim() ? delta.content : delta.content.trimStart();
-      process.stdout.write(text);
-      content += delta.content;
-    }
-    for (const part of delta.tool_calls ?? []) {
-      const call = (toolCalls[part.index] ??= { id: "", type: "function", function: { name: "", arguments: "" } });
-      if (part.id) call.id = part.id;
-      if (part.function?.name) call.function.name += part.function.name;
-      if (part.function?.arguments) call.function.arguments += part.function.arguments;
-    }
-  }
-  if (content.trim()) process.stdout.write("\n");
-
-  // The SDK ends the stream quietly on abort. Keep the partial text, drop the half-received tool calls.
-  if (signal.aborted) return { role: "assistant", content: content || null };
-
-  // Without tool calls an assistant message needs content, so an empty reply is stored as "".
-  const message: AssistantMessage = { role: "assistant", content: content || (toolCalls.length > 0 ? null : "") };
-  if (reasoning) message.reasoning = reasoning;
-  if (toolCalls.length > 0) message.tool_calls = toolCalls;
-  return message;
-}
+import type { ChatCompletionAssistantMessageParam, ChatCompletionFunctionTool } from "openai/resources/chat/completions";
+import { client, sendMessages, type Message } from "./model.ts";
+import { preview, ui } from "./ui.ts";
 
 interface Tool {
   description: string;
@@ -389,18 +322,10 @@ function addMessage(message: Message): void {
 addMessage({ role: "system", content: systemPrompt + resumeNote });
 conversation.push(...history);
 
-function preview(text: string, maxLines = 10, maxChars = 800): string {
-  const lines = text.split("\n");
-  let shown = lines.slice(0, maxLines).join("\n");
-  if (shown.length > maxChars) shown = shown.slice(0, maxChars);
-  const hidden = text.length - shown.length;
-  return hidden > 0 ? `${shown}\n… (${hidden} more characters in the session log)` : shown;
-}
-
 async function runLoop(prompt: string, signal: AbortSignal): Promise<void> {
   addMessage({ role: "user", content: prompt });
   while (true) {
-    const reply = await sendMessages(conversation, signal);
+    const reply = await sendMessages(conversation, toolDefinitions, signal);
     if (!signal.aborted || reply.content) addMessage(reply);
     signal.throwIfAborted();
 
