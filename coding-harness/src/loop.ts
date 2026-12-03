@@ -1,5 +1,5 @@
 import { exec, execSync } from "node:child_process";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { arch, release, type } from "node:os";
 import { dirname, join } from "node:path";
@@ -92,6 +92,17 @@ function environmentFacts(): string {
   ].join("\n");
 }
 
+// AGENTS.md goes into the system prompt, so it applies to every turn and survives a resumed session.
+function projectInstructions(): string {
+  const path = join(process.cwd(), "AGENTS.md");
+  if (!existsSync(path)) return "";
+  return `
+<project_instructions source="AGENTS.md">
+${readFileSync(path, "utf8").trim()}
+</project_instructions>
+`;
+}
+
 const systemPrompt = `You are a coding assistant operating inside a coding agent harness. Help users inspect files, run commands, and modify code.
 <tools>
 - read: Read a file's contents. Arguments: { "path": string }.
@@ -111,7 +122,7 @@ ${process.cwd().replace(/\\/g, "/")}
 <environment>
 ${environmentFacts()}
 </environment>
-`;
+${projectInstructions()}`;
 
 const sessionDir = join(process.cwd(), ".sessions");
 mkdirSync(sessionDir, { recursive: true });
