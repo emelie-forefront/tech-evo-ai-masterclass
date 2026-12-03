@@ -24,6 +24,9 @@ async function sendMessages(conversation: Message[]) {
     }),
   });
   const data = await response.json()
+  if (!response.ok || !data.choices) {
+    throw new Error(`OpenRouter request failed (${response.status}): ${data.error?.message ?? JSON.stringify(data)}`);
+  }
   return data.choices[0].message.content ?? "";
 }
 
@@ -50,11 +53,28 @@ function extractToolCall(text: string): (() => Promise<string>) | null {
   for (const line of text.split("\n")) {
     const match = line.trim().match(/^tool:\s*(\w+)\((.*)\)$/);
     if (!match) continue;
-    const tool = tools[match[1]!]!;
-    const input = JSON.parse(match[2]!);
-    return async () => tool(input);
+    const name = match[1]!;
+    const args = match[2]!;
+    return () => runTool(name, args);
   }
   return null;
+}
+
+// Every failure becomes text for the model, so it can correct itself instead of the harness crashing.
+async function runTool(name: string, args: string): Promise<string> {
+  const tool = tools[name];
+  if (!tool) return `error: unknown tool "${name}". Available tools: ${Object.keys(tools).join(", ")}`;
+  let input: unknown;
+  try {
+    input = JSON.parse(args);
+  } catch (error) {
+    return `error: arguments for ${name} are not valid JSON (${(error as Error).message}). Send compact single-line JSON.`;
+  }
+  try {
+    return await tool(input);
+  } catch (error) {
+    return `error: ${name} failed: ${(error as Error).message}`;
+  }
 }
 
 const systemPrompt = `You are a coding assistant operating inside a coding agent harness. Help users inspect files, run commands, and modify code.
@@ -117,7 +137,13 @@ process.stdin.setEncoding("utf8");
 process.stdout.write("> ");
 for await (const chunk of process.stdin as AsyncIterable<string>) {
   const prompt = chunk.trim();
-  if (prompt) await runLoop(prompt);
+  if (prompt) {
+    try {
+      await runLoop(prompt);
+    } catch (error) {
+      console.error(`error: ${(error as Error).message}`);
+    }
+  }
   process.stdout.write("> ");
 }
 console.error(JSON.stringify(conversation));
