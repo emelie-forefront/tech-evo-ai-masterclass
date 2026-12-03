@@ -162,7 +162,45 @@ const tools: Record<string, Tool> = {
       return `URL: ${response.url}\n\n${cut}`;
     },
   },
+  web_search: {
+    description: "Search the web. Returns a numbered list of results with a title, a URL and a short text. Use fetch_content to read a result in full. When you answer from a result, name its URL.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "The search query." },
+        maxResults: { type: "number", description: "Number of results, 1 to 10. Default 5." },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    run: async ({ query, maxResults = 5 }) => webSearch(query, Math.min(Math.max(1, maxResults), 10)),
+  },
 };
+
+interface UrlCitation {
+  type: "url_citation";
+  url_citation: { url: string; title?: string; content?: string };
+}
+
+// OpenRouter runs the search (Exa) with the same API key. The harness asks for a short completion with the
+// web plugin and keeps only the search results from the annotations, not the answer of that model.
+async function webSearch(query: string, maxResults: number): Promise<string> {
+  const completion = await client.chat.completions.create({
+    model: "deepseek/deepseek-v4-flash",
+    max_tokens: 50,
+    ...{ reasoning: { enabled: false }, plugins: [{ id: "web", engine: "exa", max_results: maxResults }] },
+    messages: [{ role: "user", content: query }],
+  });
+  const annotations = ((completion.choices[0]?.message as { annotations?: UrlCitation[] } | undefined)?.annotations ?? [])
+    .filter((annotation) => annotation.type === "url_citation");
+  if (annotations.length === 0) return `no results for "${query}"`;
+  return annotations
+    .map(({ url_citation: { url, title, content } }, index) => {
+      const snippet = (content ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+      return `${index + 1}. ${title ?? url}\n   ${url}\n   ${snippet}`;
+    })
+    .join("\n\n");
+}
 
 function htmlToText(html: string): string {
   const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " " };
