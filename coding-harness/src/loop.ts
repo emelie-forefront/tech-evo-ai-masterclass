@@ -4,18 +4,16 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { arch, release, type } from "node:os";
 import { dirname, join } from "node:path";
 import OpenAI from "openai";
+import type { ChatCompletionFunctionTool, ChatCompletionMessage, ChatCompletionMessageParam } from "openai/resources/chat/completions";
 
-interface Message {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
+type Message = ChatCompletionMessageParam;
 
 const client = new OpenAI({
   baseURL: "https://openrouter.ai/api/v1",
   apiKey: process.env["OPENROUTER_API_KEY"] ?? "",
 });
 
-async function sendMessages(conversation: Message[]) {
+async function sendMessages(conversation: Message[]): Promise<ChatCompletionMessage> {
   const completion = await client.chat.completions.create({
     model: "deepseek/deepseek-v4-flash",
     max_tokens: 4000,
@@ -23,39 +21,77 @@ async function sendMessages(conversation: Message[]) {
     // `reasoning` and leave `content` empty.
     ...{ reasoning: { enabled: false } },
     messages: conversation,
+    tools: toolDefinitions,
   });
-  return completion.choices[0]?.message.content ?? "";
+  const message = completion.choices[0]?.message;
+  if (!message) throw new Error("the model returned no choices");
+  return message;
 }
 
-const tools: Record<string, (input: any) => Promise<string>> = {
-  read: ({ path }) => readFile(path, "utf8"),
-  write: async ({ path, content }) => {
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, content, "utf8");
-    return `write: wrote ${content.length} bytes to ${path}`;
+interface Tool {
+  description: string;
+  parameters: Record<string, unknown>;
+  run: (input: any) => Promise<string>;
+}
+
+function schema(properties: Record<string, { type: string; description: string }>, required: string[]) {
+  return { type: "object", properties, required, additionalProperties: false };
+}
+
+const tools: Record<string, Tool> = {
+  read: {
+    description: "Read a file's contents.",
+    parameters: schema({ path: { type: "string", description: "Path of the file, relative to the working directory or absolute." } }, ["path"]),
+    run: ({ path }) => readFile(path, "utf8"),
   },
-  edit: async ({ path, oldText, newText }) => {
-    const content = await readFile(path, "utf8");
-    await writeFile(path, content.replace(oldText, newText), "utf8");
-    return `edit: updated ${path}`;
+  write: {
+    description: "Create or overwrite a file. Creates missing parent folders.",
+    parameters: schema({
+      path: { type: "string", description: "Path of the file." },
+      content: { type: "string", description: "The full new content of the file." },
+    }, ["path", "content"]),
+    run: async ({ path, content }) => {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, content, "utf8");
+      return `write: wrote ${content.length} bytes to ${path}`;
+    },
   },
-  bash: ({ command }) => new Promise((resolve) => {
-    exec(command, (_error, stdout, stderr) => {
-      resolve(`${stdout}${stderr}`.trim() || "(no output)");
-    });
-  }),
+  edit: {
+    description: "Replace exact text in a file. oldText must appear exactly once.",
+    parameters: schema({
+      path: { type: "string", description: "Path of the file." },
+      oldText: { type: "string", description: "The exact text to replace." },
+      newText: { type: "string", description: "The replacement text." },
+    }, ["path", "oldText", "newText"]),
+    run: async ({ path, oldText, newText }) => {
+      const content = await readFile(path, "utf8");
+      await writeFile(path, content.replace(oldText, newText), "utf8");
+      return `edit: updated ${path}`;
+    },
+  },
+  bash: {
+    description: "Run a shell command and return its output.",
+    parameters: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "The command to run." },
+        timeout: { type: "number", description: "Timeout in milliseconds." },
+      },
+      required: ["command"],
+      additionalProperties: false,
+    },
+    run: ({ command, timeout }) => new Promise((resolve) => {
+      exec(command, { timeout }, (_error, stdout, stderr) => {
+        resolve(`${stdout}${stderr}`.trim() || "(no output)");
+      });
+    }),
+  },
 };
 
-function extractToolCall(text: string): (() => Promise<string>) | null {
-  for (const line of text.split("\n")) {
-    const match = line.trim().match(/^tool:\s*(\w+)\((.*)\)$/);
-    if (!match) continue;
-    const name = match[1]!;
-    const args = match[2]!;
-    return () => runTool(name, args);
-  }
-  return null;
-}
+const toolDefinitions: ChatCompletionFunctionTool[] = Object.entries(tools).map(([name, tool]) => ({
+  type: "function",
+  function: { name, description: tool.description, parameters: tool.parameters },
+}));
 
 // Every failure becomes text for the model, so it can correct itself instead of the harness crashing.
 async function runTool(name: string, args: string): Promise<string> {
@@ -63,12 +99,12 @@ async function runTool(name: string, args: string): Promise<string> {
   if (!tool) return `error: unknown tool "${name}". Available tools: ${Object.keys(tools).join(", ")}`;
   let input: unknown;
   try {
-    input = JSON.parse(args);
+    input = JSON.parse(args || "{}");
   } catch (error) {
-    return `error: arguments for ${name} are not valid JSON (${(error as Error).message}). Send compact single-line JSON.`;
+    return `error: arguments for ${name} are not valid JSON (${(error as Error).message}).`;
   }
   try {
-    return await tool(input);
+    return await tool.run(input);
   } catch (error) {
     return `error: ${name} failed: ${(error as Error).message}`;
   }
@@ -99,17 +135,7 @@ ${readFileSync(path, "utf8").trim()}
 `;
 }
 
-const systemPrompt = `You are a coding assistant operating inside a coding agent harness. Help users inspect files, run commands, and modify code.
-<tools>
-- read: Read a file's contents. Arguments: { "path": string }.
-- write: Create or overwrite a file. Arguments: { "path": string, "content": string }.
-- edit: Replace exact text in a file. oldText must appear exactly once. Arguments: { "path": string, "oldText": string, "newText": string }.
-- bash: Run a shell command. Arguments: { "command": string, "timeout"?: number (ms) }.
-
-When you want to use a tool, reply with exactly one line in the format:
-tool: NAME({"arg": "value"})
-Use compact single-line JSON with double quotes. After you receive a tool_result(...) message, continue the task. If no tool is needed, just respond normally with your answer.
-</tools>
+const systemPrompt = `You are a coding assistant operating inside a coding agent harness. Help users inspect files, run commands, and modify code. Use the tools you are given when you need to look at or change something.
 
 <cwd>
 ${process.cwd().replace(/\\/g, "/")}
@@ -147,15 +173,19 @@ async function runLoop(prompt: string): Promise<void> {
   addMessage({ role: "user", content: prompt });
   while (true) {
     const reply = await sendMessages(conversation);
-    addMessage({ role: "assistant", content: reply });
-    console.log(reply)
+    // Keep the message exactly as returned: some models need their reasoning fields back.
+    addMessage(reply as Message);
+    if (reply.content?.trim()) console.log(reply.content.trim());
 
-    const toolCall = extractToolCall(reply);
-    if (toolCall === null) break;
+    const toolCalls = (reply.tool_calls ?? []).filter((call) => call.type === "function");
+    if (toolCalls.length === 0) break;
 
-    const output = await toolCall();
-    console.log(preview(output));
-    addMessage({ role: "user", content: `tool_result(${JSON.stringify(output)})` });
+    for (const call of toolCalls) {
+      console.log(`tool: ${call.function.name}(${call.function.arguments})`);
+      const output = await runTool(call.function.name, call.function.arguments);
+      console.log(preview(output));
+      addMessage({ role: "tool", tool_call_id: call.id, content: output });
+    }
   }
 }
 
