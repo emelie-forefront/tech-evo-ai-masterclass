@@ -18,6 +18,8 @@ async function sendMessages(conversation: Message[]) {
     body: JSON.stringify({
       model: "deepseek/deepseek-v4-flash",
       max_tokens: 4000,
+      // Some providers put the whole answer in `reasoning` and leave `content` empty.
+      reasoning: { enabled: false },
       messages: conversation,
     }),
   });
