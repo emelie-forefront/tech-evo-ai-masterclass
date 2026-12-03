@@ -1,6 +1,7 @@
-import { exec } from "node:child_process";
+import { exec, execSync } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { arch, release, type } from "node:os";
 import { dirname, join } from "node:path";
 
 interface Message {
@@ -77,6 +78,20 @@ async function runTool(name: string, args: string): Promise<string> {
   }
 }
 
+function environmentFacts(): string {
+  let gitRepo = "no";
+  try {
+    gitRepo = execSync("git rev-parse --is-inside-work-tree", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim() === "true" ? "yes" : "no";
+  } catch {}
+  const shell = process.platform === "win32" ? "cmd.exe (bash tool runs Windows commands, not Unix commands)" : "/bin/sh";
+  return [
+    `Date: ${new Date().toLocaleDateString("sv-SE")}`,
+    `Operating system: ${type()} ${release()} (${process.platform}, ${arch()})`,
+    `Shell for the bash tool: ${shell}`,
+    `Working directory is a git repository: ${gitRepo}`,
+  ].join("\n");
+}
+
 const systemPrompt = `You are a coding assistant operating inside a coding agent harness. Help users inspect files, run commands, and modify code.
 <tools>
 - read: Read a file's contents. Arguments: { "path": string }.
@@ -92,6 +107,10 @@ Use compact single-line JSON with double quotes. After you receive a tool_result
 <cwd>
 ${process.cwd().replace(/\\/g, "/")}
 </cwd>
+
+<environment>
+${environmentFacts()}
+</environment>
 `;
 
 const sessionDir = join(process.cwd(), ".sessions");
