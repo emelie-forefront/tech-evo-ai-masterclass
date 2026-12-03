@@ -133,7 +133,13 @@ const tools: Record<string, Tool> = {
       const refusal = outsideWorkdir(path);
       if (refusal) return refusal;
       const content = await readFile(path, "utf8");
-      await writeFile(path, content.replace(oldText, newText), "utf8");
+      if (!oldText) return "error: oldText must not be empty";
+      const count = content.split(oldText).length - 1;
+      if (count === 0) return `error: oldText was not found in ${path}. Read the file again and copy the exact text.`;
+      if (count > 1) return `error: oldText appears ${count} times in ${path}. It must appear exactly once; add more surrounding text to make it unique.`;
+      const index = content.indexOf(oldText);
+      // Slicing instead of String.replace keeps `$&`, `$$` and similar in newText literal.
+      await writeFile(path, content.slice(0, index) + newText + content.slice(index + oldText.length), "utf8");
       return `edit: updated ${path}`;
     },
   },
