@@ -1,6 +1,7 @@
 import { exec } from "node:child_process";
+import { appendFileSync, mkdirSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 interface Message {
   role: "system" | "user" | "assistant";
@@ -21,7 +22,7 @@ async function sendMessages(conversation: Message[]) {
     }),
   });
   const data = await response.json()
-  return data.choices[0].message.content;
+  return data.choices[0].message.content ?? "";
 }
 
 const tools: Record<string, (input: any) => Promise<string>> = {
@@ -71,20 +72,33 @@ ${process.cwd().replace(/\\/g, "/")}
 </cwd>
 `;
 
-const conversation: Message[] = [{ role: "system", content: systemPrompt }];
+const sessionDir = join(process.cwd(), ".sessions");
+mkdirSync(sessionDir, { recursive: true });
+const sessionLog = join(sessionDir, `${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`);
+console.log(`session log: ${sessionLog}`);
+
+const conversation: Message[] = [];
+
+// Append-only JSONL: each message is on disk before the next request, so a crash keeps the log.
+function addMessage(message: Message): void {
+  conversation.push(message);
+  appendFileSync(sessionLog, JSON.stringify({ time: new Date().toISOString(), message }) + "\n", "utf8");
+}
+
+addMessage({ role: "system", content: systemPrompt });
 
 async function runLoop(prompt: string): Promise<void> {
-  conversation.push({ role: "user", content: prompt });
+  addMessage({ role: "user", content: prompt });
   while (true) {
     const reply = await sendMessages(conversation);
-    conversation.push({ role: "assistant", content: reply });
+    addMessage({ role: "assistant", content: reply });
     console.log(reply)
 
     const toolCall = extractToolCall(reply);
     if (toolCall === null) break;
 
     const output = await toolCall();
-    conversation.push({ role: "user", content: output });
+    addMessage({ role: "user", content: output });
   }
 }
 
