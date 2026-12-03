@@ -1,5 +1,5 @@
 import { exec, execSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { arch, release, type } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -68,7 +68,8 @@ async function sendMessages(conversation: Message[], signal: AbortSignal): Promi
   // The SDK ends the stream quietly on abort. Keep the partial text, drop the half-received tool calls.
   if (signal.aborted) return { role: "assistant", content: content || null };
 
-  const message: AssistantMessage = { role: "assistant", content: content || null };
+  // Without tool calls an assistant message needs content, so an empty reply is stored as "".
+  const message: AssistantMessage = { role: "assistant", content: content || (toolCalls.length > 0 ? null : "") };
   if (reasoning) message.reasoning = reasoning;
   if (toolCalls.length > 0) message.tool_calls = toolCalls;
   return message;
@@ -85,12 +86,14 @@ function schema(properties: Record<string, { type: string; description: string }
 }
 
 // Hard rule in the harness, not in the prompt: the model cannot talk its way past it.
-// Resolves `..` and symlinks of existing parent folders before it compares paths.
+// Resolves `..` and symlinks before it compares paths. lstat also finds dangling symlinks, which
+// realpath then rejects, so a link cannot point a write outside the working directory.
 function outsideWorkdir(path: string): string | null {
   const workdir = realpathSync(process.cwd());
+  const exists = (p: string) => { try { lstatSync(p); return true; } catch { return false; } };
   let existing = resolve(path);
   const rest: string[] = [];
-  while (!existsSync(existing)) {
+  while (!exists(existing)) {
     rest.unshift(basename(existing));
     const parent = dirname(existing);
     if (parent === existing) break;
