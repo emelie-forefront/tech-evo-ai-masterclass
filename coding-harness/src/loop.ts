@@ -4,17 +4,24 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { arch, release, type } from "node:os";
 import { dirname, join } from "node:path";
 import OpenAI from "openai";
-import type { ChatCompletionFunctionTool, ChatCompletionMessage, ChatCompletionMessageParam } from "openai/resources/chat/completions";
+import type {
+  ChatCompletionAssistantMessageParam,
+  ChatCompletionFunctionTool,
+  ChatCompletionMessageFunctionToolCall,
+  ChatCompletionMessageParam,
+} from "openai/resources/chat/completions";
 
 type Message = ChatCompletionMessageParam;
+type AssistantMessage = ChatCompletionAssistantMessageParam & { reasoning?: string };
 
 const client = new OpenAI({
   baseURL: "https://openrouter.ai/api/v1",
   apiKey: process.env["OPENROUTER_API_KEY"] ?? "",
 });
 
-async function sendMessages(conversation: Message[]): Promise<ChatCompletionMessage> {
-  const completion = await client.chat.completions.create({
+// Streams the reply: text is printed as it arrives, tool call arguments are collected until the stream ends.
+async function sendMessages(conversation: Message[]): Promise<AssistantMessage> {
+  const stream = await client.chat.completions.create({
     model: "deepseek/deepseek-v4-flash",
     max_tokens: 4000,
     // OpenRouter extension, not in the SDK types. Some providers put the whole answer in
@@ -22,9 +29,34 @@ async function sendMessages(conversation: Message[]): Promise<ChatCompletionMess
     ...{ reasoning: { enabled: false } },
     messages: conversation,
     tools: toolDefinitions,
+    stream: true,
   });
-  const message = completion.choices[0]?.message;
-  if (!message) throw new Error("the model returned no choices");
+
+  let content = "";
+  let reasoning = "";
+  const toolCalls: ChatCompletionMessageFunctionToolCall[] = [];
+  for await (const chunk of stream) {
+    const delta = chunk.choices[0]?.delta as (typeof chunk.choices)[number]["delta"] & { reasoning?: string } | undefined;
+    if (!delta) continue;
+    if (delta.reasoning) reasoning += delta.reasoning;
+    if (delta.content) {
+      // Skip the blank lines some models send before the text.
+      const text = content.trim() ? delta.content : delta.content.trimStart();
+      process.stdout.write(text);
+      content += delta.content;
+    }
+    for (const part of delta.tool_calls ?? []) {
+      const call = (toolCalls[part.index] ??= { id: "", type: "function", function: { name: "", arguments: "" } });
+      if (part.id) call.id = part.id;
+      if (part.function?.name) call.function.name += part.function.name;
+      if (part.function?.arguments) call.function.arguments += part.function.arguments;
+    }
+  }
+  if (content.trim()) process.stdout.write("\n");
+
+  const message: AssistantMessage = { role: "assistant", content: content || null };
+  if (reasoning) message.reasoning = reasoning;
+  if (toolCalls.length > 0) message.tool_calls = toolCalls;
   return message;
 }
 
@@ -173,11 +205,9 @@ async function runLoop(prompt: string): Promise<void> {
   addMessage({ role: "user", content: prompt });
   while (true) {
     const reply = await sendMessages(conversation);
-    // Keep the message exactly as returned: some models need their reasoning fields back.
-    addMessage(reply as Message);
-    if (reply.content?.trim()) console.log(reply.content.trim());
+    addMessage(reply);
 
-    const toolCalls = (reply.tool_calls ?? []).filter((call) => call.type === "function");
+    const toolCalls = reply.tool_calls?.filter((call) => call.type === "function") ?? [];
     if (toolCalls.length === 0) break;
 
     for (const call of toolCalls) {
