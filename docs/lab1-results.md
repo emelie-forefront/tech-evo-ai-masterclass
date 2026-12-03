@@ -1,6 +1,19 @@
 # Lab 1 results: the extended harness
 
-This page records what was built for the [lab assignment](lab-assignments.md), how each part was tested, and what was learned. The harness is [`coding-harness/src/loop.ts`](../coding-harness/src/loop.ts). It grew from 98 to about 460 lines, one commit for each step.
+This page records what was built for the [lab assignment](lab-assignments.md), how each part was tested, and what was learned. The starter was a single file of 98 lines, and each step was one commit. The finished harness is split into small modules, and [`coding-harness/src/loop.ts`](../coding-harness/src/loop.ts) is still the entry point.
+
+## Code layout
+
+| File | What it holds |
+| --- | --- |
+| [`loop.ts`](../coding-harness/src/loop.ts) | Entry point: the agent loop, the input, and Ctrl+C handling |
+| [`model.ts`](../coding-harness/src/model.ts) | OpenRouter client and `sendMessages`, which streams a reply and puts the tool calls together |
+| [`system-prompt.ts`](../coding-harness/src/system-prompt.ts) | Environment facts, `AGENTS.md`, skills, and the resume note |
+| [`session.ts`](../coding-harness/src/session.ts) | The JSONL session log, `--resume`, and loading a log |
+| [`ui.ts`](../coding-harness/src/ui.ts) | Terminal colors and shortened tool results |
+| [`tools/`](../coding-harness/src/tools) | `index.ts` (registry and `runTool`), `files.ts`, `guardrail.ts`, `bash.ts`, `web.ts` |
+
+Node.js runs the `.ts` files directly, so imports use the `.ts` extension. `tsconfig.json` allows these imports and checks that each file uses only syntax that Node.js can strip. To check the code, run `npm run typecheck` in `coding-harness/`.
 
 ## Run the harness
 
