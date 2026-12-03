@@ -1,8 +1,8 @@
 import { exec, execSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { arch, release, type } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import OpenAI from "openai";
 import type {
   ChatCompletionAssistantMessageParam,
@@ -180,8 +180,47 @@ ${projectInstructions()}`;
 
 const sessionDir = join(process.cwd(), ".sessions");
 mkdirSync(sessionDir, { recursive: true });
-const sessionLog = join(sessionDir, `${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`);
+
+// `--resume <file>` continues a session log; `--resume` alone picks the newest log in .sessions/.
+function resumePath(): string | null {
+  const args = process.argv.slice(2);
+  const index = args.indexOf("--resume");
+  if (index === -1) return null;
+  const given = args[index + 1];
+  if (given && !given.startsWith("--")) return resolve(given);
+  const logs = readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).sort();
+  if (logs.length === 0) throw new Error(`--resume: no session logs in ${sessionDir}`);
+  return join(sessionDir, logs.at(-1)!);
+}
+
+// The old system prompt is dropped: the fresh one has today's date and the current AGENTS.md.
+function loadSession(path: string): Message[] {
+  const messages = readFileSync(path, "utf8")
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => (JSON.parse(line) as { message: Message }).message)
+    .filter((message) => message.role !== "system");
+  // A session that stopped mid-turn can end with tool calls that have no results. The API rejects that.
+  const lastCallIndex = messages.findLastIndex((m) => m.role === "assistant" && (m.tool_calls?.length ?? 0) > 0);
+  if (lastCallIndex !== -1) {
+    const calls = (messages[lastCallIndex] as ChatCompletionAssistantMessageParam).tool_calls!;
+    const answered = new Set(messages.slice(lastCallIndex + 1).flatMap((m) => (m.role === "tool" ? [m.tool_call_id] : [])));
+    if (!calls.every((call) => answered.has(call.id))) messages.length = lastCallIndex;
+  }
+  return messages;
+}
+
+const resumeFrom = resumePath();
+const sessionLog = resumeFrom ?? join(sessionDir, `${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl`);
+const history = resumeFrom ? loadSession(resumeFrom) : [];
 console.log(`session log: ${sessionLog}`);
+if (resumeFrom) console.log(`resumed ${history.length} messages`);
+
+const resumeNote = resumeFrom ? `
+<resumed_session>
+This session continues an earlier conversation from ${sessionLog.replace(/\\/g, "/")}. Files may have changed since the earlier tool results. Read a file again before you edit it or rely on its content.
+</resumed_session>
+` : "";
 
 const conversation: Message[] = [];
 
@@ -191,7 +230,8 @@ function addMessage(message: Message): void {
   appendFileSync(sessionLog, JSON.stringify({ time: new Date().toISOString(), message }) + "\n", "utf8");
 }
 
-addMessage({ role: "system", content: systemPrompt });
+addMessage({ role: "system", content: systemPrompt + resumeNote });
+conversation.push(...history);
 
 function preview(text: string, maxLines = 10, maxChars = 800): string {
   const lines = text.split("\n");
