@@ -28,3 +28,7 @@ Then run the loop using:
 ```ps1
 node .\coding-harness\src\loop.ts
 ```
+
+To exit the agent on Windows, press Ctrl+Z and then Enter at the `>` prompt. Ctrl+D does not work in the Windows terminal.
+
+The `bash` tool runs commands with `exec` from Node.js, which uses `cmd.exe` on Windows. Unix commands such as `ls`, `cat`, and `touch` fail there. Use `dir`, `type`, and `type nul > file`, or tell the model that it runs on Windows.

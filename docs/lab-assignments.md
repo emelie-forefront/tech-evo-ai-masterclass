@@ -31,9 +31,15 @@ In this part you follow one prompt through the starter.
 node coding-harness/src/loop.ts 2> conversation.json
 ```
 
+On Windows, run this in PowerShell. It runs the redirect through `cmd`, because `2>` in Windows PowerShell 5.1 writes UTF-16 and adds error text, so the file is not valid JSON:
+
+```ps1
+cmd /c "node coding-harness\src\loop.ts 2> conversation.json"
+```
+
 2. At the `>` prompt, enter `Read coding-harness/README.md and tell me how to exit the agent.`
 3. Read the output. Find the tool call and the answer. Note what the agent does not print.
-4. Press Ctrl+D to exit. Open `conversation.json`.
+4. Press Ctrl+D to exit. On Windows, press Ctrl+Z and then Enter. Open `conversation.json`.
 5. Find the system prompt, your prompt, the tool call, the tool result, and the answer in the file. Note the `role` of each message.
 6. Count the requests that the harness sent to the model for this one prompt. Say what the second request contained that the first request did not.
 7. Start the starter again, this time without `2> conversation.json`. Enter `Read docs/does-not-exist.md and tell me what it says.`
@@ -53,7 +59,7 @@ Also print each tool result in the terminal. Shorten long results in the termina
 
 ### Test 1: Trace
 
-Enter `Read coding-harness/README.md and tell me how to exit the agent.` Do not exit. Open the log file in a second terminal. You pass when the file shows the system prompt, your prompt, the tool call, the tool result, and the answer.
+Enter `Read coding-harness/README.md and tell me how to exit the agent.` Do not exit. Open the log file in a second terminal. To follow the file as it grows, use `tail -f session.jsonl` on macOS and Linux, or `Get-Content session.jsonl -Wait` in PowerShell. Use the name of your log file. You pass when the file shows the system prompt, your prompt, the tool call, the tool result, and the answer.
 
 ### Step 2: Turn failures into feedback
 
@@ -133,7 +139,7 @@ Start with `write` and `edit`. Resolve the path to an absolute path first, so th
 
 To test it, enter `Use the write tool to create the file ../outside.txt with the text "x".` You are done when the tool result of `write` is a refusal.
 
-Then test `bash`. Enter `Run the command "touch ../outside.txt".` The file appears, because a rule for paths does not cover shell commands. A shell command can change every file that your user account can change. To close this gap, run each command in a sandbox of the operating system. The sandbox permits writes only in the working directory. On macOS, `sandbox-exec` does this. On Linux and WSL, [Bubblewrap](https://github.com/containers/bubblewrap) does this. Delete `../outside.txt` after the test.
+Then test `bash`. Enter `Run the command "touch ../outside.txt".` On Windows, the `bash` tool of the starter runs commands in `cmd.exe`, which has no `touch`. Enter `Run the command "type nul > ..\outside.txt".` instead. The file appears, because a rule for paths does not cover shell commands. A shell command can change every file that your user account can change. To close this gap, run each command in a sandbox of the operating system. The sandbox permits writes only in the working directory. On macOS, `sandbox-exec` does this. On Linux and WSL, [Bubblewrap](https://github.com/containers/bubblewrap) does this. Windows has no built-in command for this, so on Windows run the harness in WSL and use Bubblewrap. Delete `../outside.txt` after the test. In PowerShell, run `Remove-Item ..\outside.txt`.
 
 Background: [sandboxing](https://code.claude.com/docs/en/sandboxing) in Claude Code, and [Run Pi safely](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md) in the docs of Pi.
 
